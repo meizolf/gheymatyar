@@ -357,9 +357,11 @@ export function MappingsPage() {
         <Modal
           title="پیش‌نمایش ورود نگاشت‌ها"
           onClose={() => setImportPlan(null)}
+          busy={confirmMutation.isPending}
           actions={
             <>
               <Button
+                data-dialog-default
                 disabled={toWrite === 0 || confirmMutation.isPending}
                 onClick={() => confirmMutation.mutate()}
               >
@@ -436,9 +438,11 @@ export function MappingsPage() {
         <Modal
           title="اصلاح نگاشت"
           onClose={() => setEditing(null)}
+          busy={updateMutation.isPending}
           actions={
             <>
               <Button
+                data-dialog-default
                 disabled={!editName.trim() || updateMutation.isPending}
                 onClick={() => updateMutation.mutate()}
               >

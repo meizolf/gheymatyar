@@ -36,9 +36,10 @@ export function ProductSearch({
           placeholder="جستجوی نام یا کد محصول پایونیرز…"
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && query.trim()) {
-              setSubmitted(query.trim())
-            }
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            // Enter here searches; it must not also confirm the dialog.
+            e.preventDefault()
+            if (query.trim()) setSubmitted(query.trim())
           }}
           aria-label="جستجوی محصول پایونیرز"
         />

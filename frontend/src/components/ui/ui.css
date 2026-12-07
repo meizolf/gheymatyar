@@ -225,6 +225,10 @@
   padding: 1.25rem;
 }
 
+.modal:focus {
+  outline: none;
+}
+
 .modal h2 {
   margin: 0 0 0.75rem;
   font-size: 1.15rem;

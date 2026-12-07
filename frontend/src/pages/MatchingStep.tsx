@@ -518,6 +518,7 @@ export function MatchingStep() {
       {pendingDelete ? (
         <Modal
           title="حذف محصول"
+          busy={ignoreMutation.isPending}
           onClose={() => {
             if (!ignoreMutation.isPending) setPendingDelete(null)
           }}
@@ -525,6 +526,7 @@ export function MatchingStep() {
             <>
               <Button
                 variant="danger"
+                data-dialog-default="destructive"
                 disabled={ignoreMutation.isPending}
                 onClick={() => ignoreMutation.mutate(pendingDelete.candidate_id)}
               >
@@ -558,9 +560,11 @@ export function MatchingStep() {
             setEditing(null)
             setSelectedRow(null)
           }}
+          busy={confirmMutation.isPending}
           actions={
             <>
               <Button
+                data-dialog-default
                 disabled={!selectedRow || confirmMutation.isPending}
                 onClick={() => {
                   if (!selectedRow) return
