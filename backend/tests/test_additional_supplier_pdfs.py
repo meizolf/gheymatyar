@@ -75,7 +75,7 @@ def test_registry_lists_text_suppliers_only() -> None:
     assert "pars_plast" in keys and "pars_plast" not in pdf_keys
     # Kaveh Gostar is supported from its text-layer list (test_new_fitting_suppliers).
     assert "kaveh_gostar" in keys
-    assert "polymer_golpayegan" not in keys
+    assert "polymer_golpayegan" in keys  # glyph reader, test_polymer_golpayegan
 
 
 def test_api_lists_new_suppliers(client) -> None:

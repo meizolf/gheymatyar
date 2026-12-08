@@ -1,11 +1,14 @@
 """Image-only and undecodable price lists stay unsupported.
 
 Pars Plast and Kaveh Gostar are scanned pages with no text layer.
-PG 234 embeds Identity-H fonts whose Unicode map does not contain the
-printed prices. Offline Tesseract (engine plus Persian language data) is
-not bundled, and this machine cannot verify a Windows onedir OCR package,
-so these suppliers are not registered as PDF suppliers. Pars Plast prices
-are read from its website instead (see ``suppliers/pars_plast.py``).
+Offline Tesseract (engine plus Persian language data) is not bundled, and
+this machine cannot verify a Windows onedir OCR package, so these suppliers
+are not registered as PDF suppliers. Pars Plast prices are read from its
+website instead (see ``suppliers/pars_plast.py``).
+
+PG 234 (Polymer Golpayegan) embeds Identity-H fonts whose Unicode map does
+not contain the printed prices; its processor reads the digit glyph shapes
+instead (see ``suppliers/pg_reader.py`` and ``test_polymer_golpayegan.py``).
 """
 
 from __future__ import annotations
@@ -62,8 +65,8 @@ def test_pg234_text_layer_does_not_contain_printed_prices(pg234_pdf: Path) -> No
     """Codes such as ``PG 0022 P`` can appear, but the Rial amounts do not.
 
     The visual table on physical page 2 prints 6,260,000 Rial per branch for
-    that code. The extracted text never contains that amount, so the row
-    cannot be priced safely.
+    that code. The extracted text never contains that amount, which is why
+    the processor reads glyph shapes rather than the text layer.
     """
     doc = pymupdf.open(pg234_pdf)
     try:
@@ -74,4 +77,4 @@ def test_pg234_text_layer_does_not_contain_printed_prices(pg234_pdf: Path) -> No
     assert "6,260,000" not in text
     assert "6260000" not in text
     assert "6,226,000" not in text
-    assert "polymer_golpayegan" not in get_default_registry().keys()
+    assert "polymer_golpayegan" in get_default_registry().keys()

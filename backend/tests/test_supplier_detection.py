@@ -58,11 +58,11 @@ def test_detection_ignores_misleading_filename(
     assert result.confidence is Confidence.HIGH
 
 
-def test_unknown_supplier_pg234(detector: SupplierDetector, pg234_pdf: Path) -> None:
+def test_pg234_detected_from_its_latin_text(detector: SupplierDetector, pg234_pdf: Path) -> None:
+    """The site and company name survive in the text layer; prices do not."""
     result = detector.detect(pg234_pdf)
-    assert result.detected_supplier_id is None
-    assert result.confidence is Confidence.UNKNOWN
-    assert result.requires_confirmation is True
+    assert result.detected_supplier_id == "polymer_golpayegan"
+    assert result.confidence is Confidence.HIGH
 
 
 def test_scanned_pdf_without_ocr_is_unknown(
