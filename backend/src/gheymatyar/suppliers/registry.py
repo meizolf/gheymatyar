@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gheymatyar.suppliers.abrahan_pipe import AbrahanPipeProcessor
+from gheymatyar.suppliers.apafix import ApafixProcessor
 from gheymatyar.suppliers.azin_pipe import AzinPipeProcessor
 from gheymatyar.suppliers.base import BaseSupplierProcessor
 from gheymatyar.suppliers.detection import (
@@ -22,9 +23,13 @@ from gheymatyar.suppliers.galvanized_fittings import (
 )
 from gheymatyar.suppliers.kaveh_gostar import KavehGostarProcessor
 from gheymatyar.suppliers.kian import KianProcessor
+from gheymatyar.suppliers.mahak import MahakProcessor
+from gheymatyar.suppliers.maziran_bast import MaziranBastProcessor
 from gheymatyar.suppliers.newpipe import NewPipeProcessor
 from gheymatyar.suppliers.pars_plast import ParsPlastWebsiteProcessor
+from gheymatyar.suppliers.parvaz import ParvazProcessor
 from gheymatyar.suppliers.sahargas import SahargasProcessor
+from gheymatyar.suppliers.sitco import SitcoProcessor
 from gheymatyar.suppliers.texa import TexaProcessor
 from gheymatyar.suppliers.top_industrial import TopIndustrialProcessor
 
@@ -135,6 +140,12 @@ def get_default_registry() -> SupplierProcessorRegistry:
         registry.register(ZacoForeignFittingsProcessor())
         registry.register(SahargasProcessor())
         registry.register(TexaProcessor())
+        registry.register(MaziranBastProcessor())
+        registry.register(ApafixProcessor())
+        registry.register(MahakProcessor())
+        # No brand text in these lists: layout-only, LOW-confidence hints.
+        registry.register(ParvazProcessor())
+        registry.register(SitcoProcessor())
         # Website-only: its PDFs are scanned images (see pars_plast.py).
         registry.register(ParsPlastWebsiteProcessor())
         _DEFAULT = registry

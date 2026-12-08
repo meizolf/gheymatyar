@@ -39,6 +39,11 @@ IRANIAN_PDF = FIXTURES / "suppliers" / "iranian_fittings_1405_07_28.pdf"
 ZACO_PDF = FIXTURES / "suppliers" / "zaco_foreign_fittings_1405_07_28.pdf"
 SAHARGAS_PDF = FIXTURES / "suppliers" / "sahargas_9_1405_07_28.pdf"
 TEXA_PDF = FIXTURES / "suppliers" / "texa_f46_1405_07_14.pdf"
+PARVAZ_PDF = FIXTURES / "suppliers" / "parvaz_valves.pdf"
+MAZIRAN_BAST_PDF = FIXTURES / "suppliers" / "maziran_bast_1405_08_11.pdf"
+SITCO_PDF = FIXTURES / "suppliers" / "sitco_sch40_1405_09_01.pdf"
+APAFIX_PDF = FIXTURES / "suppliers" / "apafix_1405_06.pdf"
+MAHAK_PDF = FIXTURES / "suppliers" / "mahak_mcpl0508_02.pdf"
 
 
 @pytest.fixture

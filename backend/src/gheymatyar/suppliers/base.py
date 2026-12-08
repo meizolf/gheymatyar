@@ -12,6 +12,7 @@ from gheymatyar.domain.supplier_item import SupplierPriceItem
 from gheymatyar.suppliers.detection import (
     DetectionRules,
     extract_pdf_text_for_detection,
+    matching_layout_markers,
     matching_strong_markers,
     try_offline_ocr,
 )
@@ -88,17 +89,20 @@ class BaseSupplierProcessor(ABC):
     def validate_pdf_identity(self, path: str | Path, *, text: str | None = None) -> None:
         """Require a strong brand/identity marker before parsing prices.
 
+        A supplier whose list prints no brand passes on a full
+        ``layout_marker_sets`` match instead; the user has still chosen it.
+
         An identity *warning* during parse is not enough — confirmation must
         fail hard when the PDF does not belong to this supplier. Callers that
         also check for foreign brands should pass precomputed ``text``.
         """
         body = text if text is not None else self.read_pdf_identity_text(path)
         rules = self.detection_rules()
-        if not rules.strong_markers and not rules.strong_marker_sets:
+        if not (rules.strong_markers or rules.strong_marker_sets or rules.layout_marker_sets):
             raise SupplierPdfError(
                 f"supplier {self.supplier_key!r} has no identity markers configured"
             )
-        if not matching_strong_markers(body, rules):
+        if not matching_strong_markers(body, rules) and not matching_layout_markers(body, rules):
             raise SupplierPdfError(
                 f"PDF does not identify as {self.display_name}; "
                 f"refusing supplier {self.supplier_key!r}"

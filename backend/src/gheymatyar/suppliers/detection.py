@@ -25,6 +25,7 @@ __all__ = [
     "DetectionRules",
     "SupplierDetector",
     "extract_pdf_text_for_detection",
+    "matching_layout_markers",
     "matching_strong_markers",
     "try_offline_ocr",
 ]
@@ -54,6 +55,13 @@ class DetectionRules:
     #: Strong identity only when every marker of one set is present, e.g. a
     #: document title plus a product heading that alone would be too generic.
     strong_marker_sets: Sequence[Sequence[str]] = ()
+    #: For a list that prints no brand: every marker of one set describes
+    #: its table layout. A match only suggests the supplier at LOW confidence
+    #: (never when a brand marker of any supplier matches) and satisfies the
+    #: confirmation identity check. It is never a brand marker, so it does
+    #: not count as a conflicting brand for other suppliers. Arabic «ي»/«ك»
+    #: and Persian «ی»/«ک» are treated alike.
+    layout_marker_sets: Sequence[Sequence[str]] = ()
 
 
 @dataclass(frozen=True)
@@ -195,6 +203,21 @@ def matching_strong_markers(text: str, rules: DetectionRules) -> list[str]:
     return _dedupe_overlapping_markers(hits)
 
 
+_LETTER_FORMS = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک"})
+
+
+def matching_layout_markers(text: str, rules: DetectionRules) -> list[str]:
+    """Layout marker sets found in full in ``text`` (joined with `` + ``)."""
+    if not text.strip():
+        return []
+    body = text.translate(_LETTER_FORMS)
+    return [
+        " + ".join(markers)
+        for markers in rules.layout_marker_sets
+        if markers and all(m.translate(_LETTER_FORMS) in body for m in markers)
+    ]
+
+
 def _score_rules(text: str, rules: DetectionRules) -> tuple[int, list[str], bool]:
     """Return (score, evidence, has_strong_identity)."""
     if not text.strip():
@@ -311,6 +334,7 @@ class SupplierDetector:
         scores: dict[str, int] = {}
         evidence_by_key: dict[str, list[str]] = {}
         strong_keys: set[str] = set()
+        layout_hits: dict[str, list[str]] = {}
         display_names: dict[str, str] = {}
 
         # Website suppliers are never read from a PDF.
@@ -322,10 +346,27 @@ class SupplierDetector:
             evidence_by_key[info.key] = hits
             if has_strong:
                 strong_keys.add(info.key)
+            layout = matching_layout_markers(text, rules)
+            if layout:
+                layout_hits[info.key] = layout
             display_names[info.key] = processor.display_name
 
         ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
         top_key, top_score = ranked[0] if ranked else (None, 0)
+
+        if not strong_keys and len(layout_hits) == 1:
+            # No brand printed: a unique full layout match is only a hint.
+            (layout_key, layout_evidence), = layout_hits.items()
+            return DetectionResult(
+                detected_supplier_id=layout_key,
+                detected_supplier_name=display_names[layout_key],
+                confidence=Confidence.LOW,
+                evidence=["no_brand_marker", *layout_evidence],
+                requires_confirmation=True,
+                text_extracted=True,
+                ocr_used=ocr_used,
+                scores=scores,
+            )
 
         if top_key is None or top_score <= 0 or top_key not in strong_keys:
             generic_evidence: list[str] = []

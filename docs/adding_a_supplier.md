@@ -11,6 +11,9 @@ services (Excel parse/write, name matching, sessions, API) stay unchanged.
    `SupplierDetector` can suggest the supplier from PDF **content** (not the
    filename). Detection is only a suggestion; the UI always requires confirmation
    before prices are parsed.
+   A list that prints no brand text (Parvaz, SitCO) uses `layout_marker_sets`
+   instead: a full layout match suggests it at LOW confidence only, and lets
+   the user's manual choice pass the confirmation identity check.
 4. Register it in `get_default_registry()`.
 5. Add fixtures under `fixtures/suppliers/` and tests under `backend/tests/`.
 6. Expose it automatically via `GET /api/suppliers`.
