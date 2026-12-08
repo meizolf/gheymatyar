@@ -28,6 +28,7 @@ from gheymatyar.suppliers.maziran_bast import MaziranBastProcessor
 from gheymatyar.suppliers.newpipe import NewPipeProcessor
 from gheymatyar.suppliers.pars_plast import ParsPlastWebsiteProcessor
 from gheymatyar.suppliers.parvaz import ParvazProcessor
+from gheymatyar.suppliers.perfect import PerfectProcessor
 from gheymatyar.suppliers.polymer_golpayegan import PolymerGolpayeganProcessor
 from gheymatyar.suppliers.sahargas import SahargasProcessor
 from gheymatyar.suppliers.sitco import SitcoProcessor
@@ -148,6 +149,7 @@ def get_default_registry() -> SupplierProcessorRegistry:
         # No brand text in these lists: layout-only, LOW-confidence hints.
         registry.register(ParvazProcessor())
         registry.register(SitcoProcessor())
+        registry.register(PerfectProcessor())
         # Website-only: its PDFs are scanned images (see pars_plast.py).
         registry.register(ParsPlastWebsiteProcessor())
         _DEFAULT = registry
