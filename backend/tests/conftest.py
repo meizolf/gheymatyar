@@ -45,6 +45,7 @@ SITCO_PDF = FIXTURES / "suppliers" / "sitco_sch40_1405_09_01.pdf"
 APAFIX_PDF = FIXTURES / "suppliers" / "apafix_1405_06.pdf"
 MAHAK_PDF = FIXTURES / "suppliers" / "mahak_mcpl0508_02.pdf"
 PERFECT_PDF = FIXTURES / "suppliers" / "perfect_faucets_1405_03.pdf"
+MANISMAN_PDF = FIXTURES / "suppliers" / "manisman_8_1405_08.pdf"
 
 
 @pytest.fixture
