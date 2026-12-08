@@ -36,7 +36,6 @@ const BASIS_LABEL: Record<string, string> = {
 
 const TAX_LABEL: Record<string, string> = {
   included_10_percent: '۱۰٪ ارزش افزوده در مبلغ',
-  excluded_vat_added: 'ارزش افزوده جداگانه اضافه می‌شود',
   not_stated: 'مالیات در سند نیامده',
 }
 

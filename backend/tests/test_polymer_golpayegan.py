@@ -27,7 +27,6 @@ from gheymatyar.suppliers.errors import SupplierPdfError
 from gheymatyar.suppliers.pg_catalog import CATALOG
 from gheymatyar.suppliers.pg_reader import Word
 from gheymatyar.suppliers.polymer_golpayegan import (
-    VAT_POLICY_BLOCKER,
     PolymerGolpayeganProcessor,
     find_price,
     has_size,
@@ -101,9 +100,9 @@ def test_counts_and_rial_as_printed(parsed) -> None:
     assert len(normalized) == 470
     assert all(i.price > 0 and i.price == i.price.to_integral() for i in items)
     assert {i.raw_values["currency"] for i in items} == {"rial"}
-    assert {i.raw_values["tax"] for i in items} == {"excluded_vat_added"}
+    assert all("tax" not in i.raw_values and i.raw_values["pricing_blockers"] == [] for i in items)
     item = items[0]
-    assert PolymerGolpayeganProcessor().calculate_final_sale_price(item) == item.price  # no VAT added
+    assert PolymerGolpayeganProcessor().calculate_final_sale_price(item) == item.price  # VAT not considered
 
 
 @pytest.mark.parametrize(
@@ -125,9 +124,8 @@ def test_repeat_unread_on_one_page_says_where_the_price_came_from(parsed, by_cod
     assert "page 22 PG 70126 F: size 110 not read on the row (priced from page 7)" in parsed.warnings
 
 
-def test_vat_note_blocks_approval_and_export(by_code) -> None:
+def test_approved_price_exports_as_printed(by_code) -> None:
     item = by_code["PG 0061 P"]
-    assert item.raw_values["pricing_blockers"] == [VAT_POLICY_BLOCKER]
     product = PioneersProduct(row_number=2, name=item.supplier_name, code="P-1",
                               sale_price=Decimal(9_000_000), unit="شاخه")
     candidate = apply_price_warnings(
@@ -135,9 +133,10 @@ def test_vat_note_blocks_approval_and_export(by_code) -> None:
     )[0]
     assert candidate.status == "MATCHED"
     approved = candidate.model_copy(update={"review_decision": ReviewDecision.APPROVE})
-    assert VAT_POLICY_BLOCKER in approved.pricing_blockers
-    assert is_exportable(approved) is False
-    assert approval_state(approved) == "blocked"
+    assert approved.pricing_blockers == []
+    assert approved.new_price == Decimal(10_569_000)
+    assert is_exportable(approved) is True
+    assert approval_state(approved) == "manual"
 
 
 # --- price rules on hand-made rows ---------------------------------------
@@ -192,7 +191,7 @@ def test_same_code_with_two_prices_is_skipped() -> None:
         {"page": 22, "code": "PG 71128 F", "words": words, "price": Decimal(18_226_000), "reason": ""},
         {"page": 22, "code": "PG 99999 F", "words": words, "price": Decimal(1_000), "reason": ""},
     ]
-    items, skipped = proc._products(rows, "excluded_vat_added")
+    items, skipped = proc._products(rows)
     assert items == []
     assert skipped == ["page 22 PG 99999 F: code is not in the product catalog",
                        "PG 71128 F: printed twice with different prices"]

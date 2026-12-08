@@ -20,10 +20,8 @@ shapes; this module turns its rows into products:
   any other word, and no printed ink was left in the page image beside or
   inside it. Anything else skips the row with its reason.
 
-Prices are Rial as printed and are never multiplied by carton counts. The
-cover says VAT is added to these prices. The final sale price policy (with
-or without VAT) is not approved yet, so every product carries a pricing
-blocker: it can be matched and reviewed, but not exported.
+Prices are Rial as printed and are never multiplied by carton counts. VAT
+is not considered: the printed price is the sale price.
 """
 
 from __future__ import annotations
@@ -47,11 +45,6 @@ from gheymatyar.suppliers.pg_catalog import CATALOG
 BRAND = "پلیمر گلپایگان"
 _PRICE = re.compile(r"^\d{1,3}(?:,\d{3})+$")
 CLEAR_GAP = 1.2  # digit heights of blank space around a price
-VAT_POLICY_BLOCKER = (
-    "the list says VAT is added to these prices; the final Rial sale price "
-    "policy for Polymer Golpayegan is not approved, so export is blocked"
-)
-_VAT_NOTE = re.compile(r"ماليات|مالیات")
 
 
 def find_price(words: list[pg_reader.Word], height: float, raster: pg_reader.RasterCheck,
@@ -107,12 +100,12 @@ class PolymerGolpayeganProcessor(BaseSupplierProcessor):
     def parse_pdf(self, path: str | Path) -> SupplierParseResult:
         source = Path(path)
         try:
-            rows, tax = self._read(source)
+            rows = self._read(source)
         except SupplierPdfError:
             raise
         except Exception as exc:  # noqa: BLE001 - PyMuPDF / Pillow failures
             raise SupplierPdfError(f"could not read Polymer Golpayegan PDF: {exc}") from exc
-        items, skipped = self._products(rows, tax)
+        items, skipped = self._products(rows)
         if not items:
             raise SupplierPdfError("Polymer Golpayegan list has no safely readable prices")
         warnings = [f"skipped {len(skipped)} rows that could not be read safely"] if skipped else []
@@ -125,11 +118,10 @@ class PolymerGolpayeganProcessor(BaseSupplierProcessor):
                              "rows_found": len(rows), "rows_skipped": len(skipped)},
         )
 
-    def _read(self, source: Path) -> tuple[list[dict], str]:
+    def _read(self, source: Path) -> list[dict]:
         """Every code row on pages 2+ with the words read left of it."""
         rows: list[dict] = []
         with pymupdf.open(source) as doc:
-            tax = "excluded_vat_added" if _VAT_NOTE.search(doc[0].get_text()) else "not_stated"
             text_doc = pg_reader.text_only_document(source)
             try:
                 for number in range(2, len(doc) + 1):
@@ -151,9 +143,9 @@ class PolymerGolpayeganProcessor(BaseSupplierProcessor):
                                      "price": price, "reason": reason})
             finally:
                 text_doc.close()
-        return rows, tax
+        return rows
 
-    def _products(self, rows: list[dict], tax: str) -> tuple[list[SupplierPriceItem], list[str]]:
+    def _products(self, rows: list[dict]) -> tuple[list[SupplierPriceItem], list[str]]:
         skipped: list[tuple[str, str]] = []
         chosen: dict[str, dict] = {}
         conflicts: set[str] = set()
@@ -183,10 +175,10 @@ class PolymerGolpayeganProcessor(BaseSupplierProcessor):
         # on the other; the skip is still reported, with where the price came from.
         notes = [msg if code not in chosen else f"{msg} (priced from page {chosen[code]['page']})"
                  for code, msg in skipped]
-        items = [self._item(code, row, tax) for code, row in chosen.items()]
+        items = [self._item(code, row) for code, row in chosen.items()]
         return items, notes
 
-    def _item(self, code: str, row: dict, tax: str) -> SupplierPriceItem:
+    def _item(self, code: str, row: dict) -> SupplierPriceItem:
         return SupplierPriceItem(
             supplier_id=self.supplier_key,
             supplier_code=code,
@@ -195,8 +187,7 @@ class PolymerGolpayeganProcessor(BaseSupplierProcessor):
             raw_values={
                 "currency": PIONEERS_SALE_CURRENCY,
                 "price_basis": PRICE_BASIS_PRINTED,
-                "tax": tax,
                 "page": row["page"],
-                "pricing_blockers": [VAT_POLICY_BLOCKER],
+                "pricing_blockers": [],
             },
         )
