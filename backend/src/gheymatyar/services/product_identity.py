@@ -41,6 +41,14 @@ def supplier_product_identity(
     return _SEP.join((name, code, unit_norm))
 
 
+def split_identity(identity_key: str) -> tuple[str, str, str] | None:
+    """``(normalized_name, supplier_code, unit)`` of a key, or ``None``."""
+    parts = identity_key.split(_SEP)
+    if len(parts) != 3 or not parts[0]:
+        return None
+    return parts[0], parts[1], parts[2]
+
+
 def decision_identity(
     name: str,
     *,

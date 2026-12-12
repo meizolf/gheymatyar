@@ -27,6 +27,8 @@ TOP_PDF = FIXTURES / "suppliers" / "top_industrial.pdf"
 DINA_PDF = FIXTURES / "suppliers" / "dina_polymer_1405_07_04.pdf"
 NEWPIPE_PDF = FIXTURES / "suppliers" / "newpipe_1405_07_18.pdf"
 NEWPIPE_ACCESSORIES_PDF = FIXTURES / "suppliers" / "newpipe_accessories_1405_08_13.pdf"
+# Next month: 612×792 pt pages, «نیوباکس» heading gone, sections reworded.
+NEWPIPE_ACCESSORIES_0921_PDF = FIXTURES / "suppliers" / "newpipe_accessories_1405_09_21.pdf"
 ABRAHAN_PDF = FIXTURES / "suppliers" / "abrahan_pipe_1405_07_15.pdf"
 PARS_PLAST_PDF = FIXTURES / "suppliers" / "pars_plast_1405_07_11.pdf"
 KAVEH_PDF = FIXTURES / "suppliers" / "kaveh_gostar_1405_06.pdf"

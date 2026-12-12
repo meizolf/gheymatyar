@@ -68,6 +68,19 @@ class BaseSupplierProcessor(ABC):
         """
         return ()
 
+    def accepts_renamed_variant(
+        self, previous_normalized: str, item: SupplierPriceItem
+    ) -> bool:
+        """Whether a decision saved under ``previous_normalized`` for this same
+        supplier code and unit still describes ``item`` after the supplier
+        reworded its description.
+
+        Off by default: only the current name and
+        :meth:`prior_normalized_names` are reused. A processor turns it on
+        only where its supplier codes identify one product each.
+        """
+        return False
+
     def detection_rules(self) -> DetectionRules:
         """Content markers used by :class:`SupplierDetector`.
 
@@ -98,7 +111,12 @@ class BaseSupplierProcessor(ABC):
         """
         body = text if text is not None else self.read_pdf_identity_text(path)
         rules = self.detection_rules()
-        if not (rules.strong_markers or rules.strong_marker_sets or rules.layout_marker_sets):
+        if not (
+            rules.strong_markers
+            or rules.strong_marker_sets
+            or rules.identity_signatures
+            or rules.layout_marker_sets
+        ):
             raise SupplierPdfError(
                 f"supplier {self.supplier_key!r} has no identity markers configured"
             )

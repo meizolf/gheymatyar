@@ -31,7 +31,9 @@ from gheymatyar.repositories.supplier_repository import SupplierRepository
 from gheymatyar.services.matching import (
     SavedNameMapping,
     item_decision_identities,
+    link_renamed_decisions,
     match_supplier_items,
+    prior_decision_names,
     search_pioneers_products,
 )
 from gheymatyar.services.mapping_uniqueness import (
@@ -286,7 +288,7 @@ def _decision_names(processor, session: ProcessingSession, candidate: UpdateCand
             continue
         if (item.unit or None) != (candidate.source_unit or None):
             continue
-        for name in processor.prior_normalized_names(item):
+        for name in prior_decision_names(processor, item):
             if name and name not in names:
                 names.append(name)
         break
@@ -1403,6 +1405,13 @@ class ProcessingService:
             )
             for row in MappingRepository(db_session).list_for_supplier(supplier_id)
         ]
+        # Keep decisions of products whose description the supplier reworded.
+        session.supplier_items = link_renamed_decisions(
+            session.supplier_items,
+            processor,
+            [m.identity_key for m in saved if m.identity_key and not m.legacy_unscoped]
+            + sorted(ignored_identities),
+        )
         match_result = match_supplier_items(
             session.supplier_items,
             session.products,

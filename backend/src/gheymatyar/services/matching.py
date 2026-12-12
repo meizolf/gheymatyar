@@ -18,7 +18,7 @@ from gheymatyar.services.name_normalization import (
 )
 from gheymatyar.services.mapping_uniqueness import resolve_duplicate_targets
 from gheymatyar.services.price_validation import apply_sale_compatibility
-from gheymatyar.services.product_identity import supplier_product_identity
+from gheymatyar.services.product_identity import split_identity, supplier_product_identity
 from gheymatyar.suppliers.base import BaseSupplierProcessor
 
 
@@ -238,6 +238,82 @@ def _saved_identity(mapping: SavedNameMapping) -> str | None:
     return None
 
 
+#: ``raw_values`` key holding earlier normalized names of the same code and
+#: unit, found by :func:`link_renamed_decisions`.
+RENAMED_FROM_KEY = "renamed_from"
+
+
+def prior_decision_names(
+    processor: BaseSupplierProcessor, item: SupplierPriceItem
+) -> list[str]:
+    """Earlier normalized names whose saved decisions belong to ``item``."""
+    names = [str(name).strip() for name in processor.prior_normalized_names(item)]
+    linked = item.raw_values.get(RENAMED_FROM_KEY) or ()
+    names.extend(str(name).strip() for name in linked)
+    unique: list[str] = []
+    for name in names:
+        if name and name not in unique:
+            unique.append(name)
+    return unique
+
+
+def link_renamed_decisions(
+    items: Sequence[SupplierPriceItem],
+    processor: BaseSupplierProcessor,
+    known_identity_keys: Iterable[str],
+) -> list[SupplierPriceItem]:
+    """Attach saved decisions whose description the supplier reworded.
+
+    A saved key is linked only when its supplier code and unit equal the
+    item's, the code is non-empty and appears once in this upload, the item's
+    current identity is not itself saved, and the processor accepts the old
+    name for this item (:meth:`BaseSupplierProcessor.accepts_renamed_variant`).
+    The linked names act as prior names; nothing is matched by code alone.
+    """
+    current_keys: dict[int, str] = {}
+    per_code: dict[tuple[str, str], int] = {}
+    for index, item in enumerate(items):
+        key = supplier_product_identity(
+            normalized_name=processor.normalize_supplier_name(item.supplier_name),
+            supplier_code=item.supplier_code,
+            unit=item.unit,
+        )
+        current_keys[index] = key
+        parts = split_identity(key)
+        if parts is not None and parts[1]:
+            per_code[(parts[1], parts[2])] = per_code.get((parts[1], parts[2]), 0) + 1
+
+    known = {key for key in known_identity_keys if key}
+    by_code: dict[tuple[str, str], set[str]] = {}
+    for key in known:
+        parts = split_identity(key)
+        if parts is not None and parts[1]:
+            by_code.setdefault((parts[1], parts[2]), set()).add(parts[0])
+
+    linked_items: list[SupplierPriceItem] = []
+    for index, item in enumerate(items):
+        key = current_keys[index]
+        parts = split_identity(key)
+        renamed: list[str] = []
+        if parts is not None and parts[1] and key not in known:
+            code_unit = (parts[1], parts[2])
+            if per_code.get(code_unit) == 1:
+                renamed = sorted(
+                    name
+                    for name in by_code.get(code_unit, ())
+                    if name != parts[0] and processor.accepts_renamed_variant(name, item)
+                )
+        if renamed or RENAMED_FROM_KEY in item.raw_values:
+            raw = dict(item.raw_values)
+            if renamed:
+                raw[RENAMED_FROM_KEY] = renamed
+            else:
+                raw.pop(RENAMED_FROM_KEY, None)
+            item = item.model_copy(update={"raw_values": raw})
+        linked_items.append(item)
+    return linked_items
+
+
 def item_decision_identities(
     processor: BaseSupplierProcessor, item: SupplierPriceItem
 ) -> list[str]:
@@ -251,7 +327,7 @@ def item_decision_identities(
         unit=item.unit,
     )
     identities = [current]
-    for name in processor.prior_normalized_names(item):
+    for name in prior_decision_names(processor, item):
         if not name or not str(name).strip():
             continue
         ident = supplier_product_identity(

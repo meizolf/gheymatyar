@@ -27,7 +27,7 @@ import pymupdf
 
 from gheymatyar.domain.sale_policy import PIONEERS_SALE_CURRENCY, PRICE_BASIS_PRINTED
 from gheymatyar.domain.supplier_item import SupplierPriceItem
-from gheymatyar.services.name_normalization import normalize_product_name
+from gheymatyar.services.name_normalization import normalize_digits, normalize_product_name
 from gheymatyar.suppliers.azin_pipe import fix_reversed_persian
 from gheymatyar.suppliers.base import BaseSupplierProcessor, SupplierParseResult
 from gheymatyar.suppliers.detection import DetectionRules
@@ -201,11 +201,10 @@ def _clean_size(raw: str) -> tuple[str | None, str | None]:
 
 
 # --- Accessories list ------------------------------------------------------
-#: Title of the accessories list. Identity needs it *and* the NewPipe
-#: «نیوباکس» heading: Gitikala/SGP branding alone is shared with other lists.
+#: Title of the accessories list. Gitikala/SGP branding and this title are
+#: shared with other lists, so identity needs more: see
+#: :func:`accessories_signature`.
 ACCESSORIES_TITLE = "ملزومات سیستم لوله کشی تاسیسات پلیمری"
-ACCESSORIES_HEADING = "نیوباکس"
-_HEADING_RED = 0xC00000
 _ACC_HEADERS = {
     "price": "قیمت(ریال)",
     "carton": "تعداد در کارتن",
@@ -213,9 +212,72 @@ _ACC_HEADERS = {
     "image": "تصویر",
 }
 _ACC_CODE_RE = re.compile(r"\d{9}")
+_ANY_CODE_RE = re.compile(r"(?<!\d)\d{9}(?!\d)")
+#: Gitikala catalogue family of the accessories (brackets, collector boxes,
+#: caps). Other Gitikala lists carry a few of these codes, never most of them.
+_ACC_CODE_FAMILY = "807"
+_ACC_MIN_FAMILY_CODES = 10
+_ACC_MIN_FAMILY_SHARE = 0.5
 # The lam-alef ligature is extracted as «ال» in this list's font.
 _ACC_FIXES = (("پالستیک", "پلاستیک"), ("اقالم", "اقلام"))
-_ROW_TOLERANCE = 18  # points; rows are ~39 pt apart
+# A space after a non-joining letter is invisible in print, so Excel lists
+# often drop it: «کلکتورفلزی» → «کلکتور فلزی».
+_GLUED_QUALIFIER_RE = re.compile(r"(?<=[اآدذرزژو])(?=(?:فلزی|پلیمری|پلاستیکی)(?![\u0600-\u06FF]))")
+# A box column that holds a measure («200cc») describes the product; a plain
+# count or a thread size («M8», «M8*10») does not.
+_ACC_MEASURE_RE = re.compile(r"\d+(?:[.,]\d+)?\s*(?:cc|ml|mm|cm|lit|kg|gr?)\b", re.IGNORECASE)
+# Geometry, relative to the price header height (the page scale varies:
+# 1530×1980 pt in 1405/08, 612×792 pt in 1405/09).
+_COLUMN_PAD = 0.12  # header heights left of a count/code column header
+_SIZE_PAD = 0.09  # header heights right of the box header
+_ROW_SHARE = 0.47  # share of the row pitch a cell may sit off its code
+_LETTER_FORMS = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "\u200c": None})
+
+
+def _compact(text: str) -> str:
+    """Letter forms unified and every space removed, for layout markers."""
+    return re.sub(r"\s+", "", text.translate(_LETTER_FORMS))
+
+
+_ACC_TITLE_KEY = _compact(ACCESSORIES_TITLE)
+
+
+def is_accessories_list(text: str) -> bool:
+    """The accessories title, whatever its spacing."""
+    return _ACC_TITLE_KEY in _compact(text)
+
+
+def accessories_signature(text: str) -> str | None:
+    """NewPipe accessories list identity; no NewPipe name is printed on it.
+
+    All three must hold: the list title, the separate box and carton count
+    columns of its table, and most product codes in the accessories family.
+    Dates, section headings and spacing are not used.
+    """
+    body = _compact(text)
+    if _ACC_TITLE_KEY not in body:
+        return None
+    if not all(_compact(label) in body for label in _ACC_HEADERS.values()):
+        return None
+    codes = set(_ANY_CODE_RE.findall(normalize_digits(text)))
+    family = [code for code in codes if code.startswith(_ACC_CODE_FAMILY)]
+    if len(family) < _ACC_MIN_FAMILY_CODES or len(family) < _ACC_MIN_FAMILY_SHARE * len(codes):
+        return None
+    return f"{ACCESSORIES_TITLE} + جعبه/کارتن columns + {len(family)}/{len(codes)} {_ACC_CODE_FAMILY} codes"
+
+
+def _rgb(color: int) -> tuple[int, int, int]:
+    return (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF
+
+
+def _is_heading_color(color: int) -> bool:
+    """Red section headings (0xC00000 so far; any strong red is accepted)."""
+    r, g, b = _rgb(color)
+    return r >= 0x80 and g <= 0x60 and b <= 0x60
+
+
+def _is_body_color(color: int) -> bool:
+    return max(_rgb(color)) <= 0x40
 
 
 def _acc_text(raw: str) -> str:
@@ -223,6 +285,7 @@ def _acc_text(raw: str) -> str:
     text = polish_persian(raw)
     for src, dst in _ACC_FIXES:
         text = text.replace(src, dst)
+    text = _GLUED_QUALIFIER_RE.sub(" ", text)
     text = re.sub(r"[\u064B-\u0652]", "", text)  # harakat («اُرینگ»)
     text = re.sub(r'["″()]', " ", text)
     # «تخت50» → «تخت 50», «قطرM8» → «قطر M8».
@@ -241,7 +304,12 @@ def _acc_text(raw: str) -> str:
 
 
 def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
-    """Rows of both tables on one accessories page: right table first."""
+    """Rows of both tables on one accessories page: right table first.
+
+    Columns come from the header labels found on the page and every margin
+    is a share of the header height or the row pitch, so the page size and
+    column widths may change between lists.
+    """
     spans = [
         span
         for block in page.get_text("rawdict")["blocks"]
@@ -255,7 +323,7 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
 
     headers = {
         key: sorted(
-            (s["bbox"] for s in spans if text_of(s).strip().startswith(label)),
+            (s["bbox"] for s in spans if _compact(text_of(s)).startswith(_compact(label))),
             key=lambda bbox: bbox[0],
         )
         for key, label in _ACC_HEADERS.items()
@@ -265,13 +333,15 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
             f"NewPipe accessories page {page_number}: table header not recognized"
         )
     header_bottom = max(box[3] for boxes in headers.values() for box in boxes)
+    unit = max(box[3] - box[1] for box in headers["price"])
+    pad, size_pad = _COLUMN_PAD * unit, _SIZE_PAD * unit
     tables = []
     for side in (0, 1):  # 0 = left table, 1 = right table
         tables.append({
             "left": 0.0 if side == 0 else headers["image"][0][2],
-            "carton": headers["carton"][side][0] - 3,
-            "box": headers["box"][side][0] - 3,
-            "size": headers["box"][side][2] + 2,
+            "carton": headers["carton"][side][0] - pad,
+            "box": headers["box"][side][0] - pad,
+            "size": headers["box"][side][2] + size_pad,
             "right": headers["image"][side][0],
         })
 
@@ -291,14 +361,20 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
         side = table_at(x)
         code = text_of(span).strip()
         if (
-            span["color"] == 0 and side is not None and y > header_bottom
+            _is_body_color(span["color"]) and side is not None and y > header_bottom
             and x > tables[side]["size"] and _ACC_CODE_RE.fullmatch(code)
         ):
             rows.append({"side": side, "y": y, "code": code, "x0": span["bbox"][0],
                          "cells": {"price": "", "carton": "", "box": "", "size": ""}})
     for side, table in enumerate(tables):
         starts = [row["x0"] for row in rows if row["side"] == side]
-        table["code"] = (min(starts) if starts else table["right"]) - 3
+        table["code"] = (min(starts) if starts else table["right"]) - pad
+    pitches: list[float] = []
+    for side in (0, 1):
+        ys = sorted(row["y"] for row in rows if row["side"] == side)
+        pitches.extend(b - a for a, b in zip(ys, ys[1:]) if b - a > 0.5 * unit)
+    pitch = sorted(pitches)[len(pitches) // 2] if pitches else 2 * unit
+    tolerance = _ROW_SHARE * pitch
 
     headings: list[tuple[int, float, str]] = []
     for span in spans:
@@ -306,14 +382,14 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
         side = table_at(x)
         if side is None or y <= header_bottom:
             continue
-        if span["color"] == _HEADING_RED:
+        if _is_heading_color(span["color"]):
             # «چسب فشار قوی» + «PVC» are two spans on one line.
-            if headings and headings[-1][0] == side and abs(headings[-1][1] - y) < 10:
+            if headings and headings[-1][0] == side and abs(headings[-1][1] - y) < 0.5 * unit:
                 headings[-1] = (side, headings[-1][1], headings[-1][2] + " " + text_of(span))
             else:
                 headings.append((side, y, text_of(span)))
             continue
-        if span["color"] != 0:
+        if not _is_body_color(span["color"]):
             continue
         table = tables[side]
         for char in span["chars"]:
@@ -326,7 +402,7 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
                 else "box" if cx < table["size"]
                 else "size"
             )
-            near = [r for r in rows if r["side"] == side and abs(r["y"] - cy) <= _ROW_TOLERANCE]
+            near = [r for r in rows if r["side"] == side and abs(r["y"] - cy) <= tolerance]
             if near:
                 row = min(near, key=lambda r: abs(r["y"] - cy))
                 row["cells"][column] += char["c"]
@@ -336,6 +412,43 @@ def _accessory_rows(page: Any, page_number: int) -> list[dict[str, Any]]:
         row["section"] = _acc_text(max(above, key=lambda h: h[1])[2]) if above else None
         row["page"] = page_number
     return sorted(rows, key=lambda r: (-r["side"], r["y"]))
+
+
+def _drop_section_lead(size: str, section: str | None) -> str:
+    """Drop words the size cell repeats from its heading's start.
+
+    «مایع روان کننده تیوپی» under «مایع روان کننده پوشفیت» → «تیوپی».
+    Two or more shared leading words only; a cell equal to its heading stays.
+    """
+    if not size or not section:
+        return size
+    words, lead = size.split(), section.split()
+    shared = 0
+    while shared < min(len(words), len(lead)) and words[shared] == lead[shared]:
+        shared += 1
+    if shared < 2 or shared == len(words):
+        return size
+    return " ".join(words[shared:])
+
+
+_LATIN_TOKEN_RE = re.compile(r"[a-z]+")
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+_PERSIAN_WORD_RE = re.compile(r"[\u0600-\u06FF]{2,}")
+#: Share of the shorter description's Persian words the other must contain.
+_RENAME_WORD_OVERLAP = 0.6
+#: Words that tell variants apart without a number; they must not change.
+_VARIANT_WORDS = frozenset(
+    {"آبی", "قرمز", "سفید", "مشکی", "سبز", "زرد", "طوسی", "نارنجی", "ساده", "چسبدار", "جدید"}
+)
+
+
+def _variant_signature(normalized: str) -> tuple[list[str], set[str]]:
+    """Numbers (as a sorted multiset) and Latin tokens of a normalized name."""
+    return sorted(_NUMBER_RE.findall(normalized)), set(_LATIN_TOKEN_RE.findall(normalized))
+
+
+def _persian_word_set(normalized: str) -> set[str]:
+    return {w for w in _PERSIAN_WORD_RE.findall(normalized) if w != "نیوپایپ"}
 
 
 def _persian_words(text: str) -> int:
@@ -354,7 +467,7 @@ class NewPipeProcessor(BaseSupplierProcessor):
             strong_markers=("نیوپایپ", "پیاپوین"),
             weak_markers=("لوله پنج لایه", "اتصالات پنج لایه", "گیتی کالا"),
             websites=(),
-            strong_marker_sets=((ACCESSORIES_TITLE, ACCESSORIES_HEADING),),
+            identity_signatures=(accessories_signature,),
         )
 
     def parse_pdf(self, path: str | Path) -> SupplierParseResult:
@@ -376,7 +489,7 @@ class NewPipeProcessor(BaseSupplierProcessor):
                     probe_text = probe_page.get_text("text") or ""
                     if "مالیات" in probe_text and "ارزش افزوده" in probe_text:
                         vat_seen = True
-                    accessories = accessories or ACCESSORIES_TITLE in probe_text
+                    accessories = accessories or is_accessories_list(probe_text)
                 if accessories:
                     for page_index, probe_page in enumerate(probed):
                         page_items, page_warnings = self._accessory_items(
@@ -448,6 +561,27 @@ class NewPipeProcessor(BaseSupplierProcessor):
     def normalize_supplier_name(self, name: str) -> str:
         return normalize_product_name(name)
 
+    def accepts_renamed_variant(
+        self, previous_normalized: str, item: SupplierPriceItem
+    ) -> bool:
+        """Same supplier code (checked by the caller) and the same variant.
+
+        Every number (sizes, dimensions in any order, volumes) and every
+        Latin token must be unchanged; only the Persian wording may change,
+        and most of it must still be shared. «30x18mm» → «30x20mm» or
+        «آبی» → «قرمز» therefore stays a separate product to confirm.
+        """
+        current = self.normalize_supplier_name(item.supplier_name)
+        if not previous_normalized.startswith("نیوپایپ") or not current.startswith("نیوپایپ"):
+            return False
+        if _variant_signature(previous_normalized) != _variant_signature(current):
+            return False
+        before, after = _persian_word_set(previous_normalized), _persian_word_set(current)
+        if not before or not after or (before ^ after) & _VARIANT_WORDS:
+            return False
+        overlap = len(before & after) / min(len(before), len(after))
+        return overlap >= _RENAME_WORD_OVERLAP
+
     def _accessory_items(
         self,
         rows: list[dict[str, Any]],
@@ -470,9 +604,12 @@ class NewPipeProcessor(BaseSupplierProcessor):
                 continue
             size = _acc_text(cells["size"])
             box = _acc_text(cells["box"])
-            # «2 متری», «مایع تیوپی 200cc» describe the product; plain counts do not.
-            detail = " ".join(part for part in (size, box if contains_arabic(box) else "") if part)
+            # «2 متری», «200cc» describe the product; counts and «M8» do not.
+            descriptive_box = contains_arabic(box) or bool(_ACC_MEASURE_RE.search(box))
             section = row["section"]
+            detail = " ".join(part for part in (
+                _drop_section_lead(size, section), box if descriptive_box else ""
+            ) if part)
             parts = [section] if section and section not in detail else []
             parts.append(detail)
             label = " ".join(part for part in parts if part)

@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
 import pymupdf
 
@@ -62,6 +62,11 @@ class DetectionRules:
     #: not count as a conflicting brand for other suppliers. Arabic «ي»/«ك»
     #: and Persian «ی»/«ک» are treated alike.
     layout_marker_sets: Sequence[Sequence[str]] = ()
+    #: Strong identity from document structure when the list prints no
+    #: brand: each callable gets the PDF text and returns an evidence label
+    #: only when several independent signals agree, else ``None``. Treated
+    #: exactly like a strong marker (detection, confirmation, conflicts).
+    identity_signatures: Sequence[Callable[[str], str | None]] = ()
 
 
 @dataclass(frozen=True)
@@ -199,6 +204,9 @@ def matching_strong_markers(text: str, rules: DetectionRules) -> list[str]:
         " + ".join(markers)
         for markers in rules.strong_marker_sets
         if markers and all(_marker_in_text(m, text, folded) for m in markers)
+    )
+    hits.extend(
+        label for signature in rules.identity_signatures if (label := signature(text))
     )
     return _dedupe_overlapping_markers(hits)
 
