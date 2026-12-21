@@ -1,29 +1,38 @@
 """گروه تولیدی صنعتی کیان (Kian Industrial Group) hose price-list processor.
 
-The sample is a 5-page Mehr 1405 list. Pages 1–4 are priced tables; page 5
-is packaging quantities and a variable discount note. Those notes are not
+Two editions are supported. Mehr 1405 has 5 pages: priced tables on 1–4 and
+construction notes on page 5. Azar 1405 has 4 pages, each with its own notes
+under the tables, a new «بیسیک» tier, an aluminium tier for one-inch hoses, and
+colours instead of grades on the shower page. The parser does not look for an
+edition: columns come from the printed header labels, and rows from the drawn
+row boxes relative to the table edges. Packaging and discount notes are not
 applied.
 
 Confirmed rule: printed prices are Toman. Pioneers ``نرخ فروش اصلی`` is Rial,
 so ``calculate_final_sale_price`` multiplies by 10 with ``Decimal`` exactly
 once. Carton quantities and the bulk-order discount are not part of the price.
 
-A row may carry up to three materials (اکونومی، آلومینیوم، استیل) or two
+A row may carry several materials (بیسیک، اکونومی، آلومینیوم، استیل) or two
 grades (A و B). Each priced code becomes its own product. A price cell is
 missing only when every nonblank token is a dash; that variant is not
 invented. A dash or minus sign next to an amount is a blocked cell, not a
 positive price. A cell is accepted only when its tokens are one amount,
 including an unambiguous decimal. Leftover text blocks export. The product
-name is one Persian string: brand, type, connection, size, material or grade,
-the page-5 construction notes those labels refer to, and color.
+name is one Persian string: brand, type, connection, size, color, material or
+grade, and the construction note printed for that label.
+
+Printed codes are list positions, not product numbers: code 101 is «اکونومی»
+in Mehr and «بیسیک» in Azar. Saved decisions therefore follow the product name
+to its new code (``codes_are_renumbered``) and are never moved by code.
 """
 
 from __future__ import annotations
 
 import re
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import NamedTuple
 
 import pymupdf
 
@@ -51,7 +60,8 @@ _FRACTION_TOKEN_RE = re.compile(r"^\.\d+$")
 _COMMA_DECIMAL_RE = re.compile(r"^(\d{1,3}(?:,\d{3})+)\.(\d+)$")
 _PRICE_CELL_BLOCKER = "price cell is not a single amount; automatic export is blocked"
 
-# Page 5 states these characteristics. They belong in the name, not in the price.
+# Mehr states these on page 5, away from the tables. A note printed on the same
+# page as the table takes precedence. They belong in the name, not in the price.
 _MATERIAL_SPEC = {
     "اکونومی": "بافت آلومینیوم دنباله برنجی اتصالات استیل بدون لیبل و کارتن",
     "آلومینیوم": "بافت آلومینیوم قطعات برنجی با لیبل و کارتن",
@@ -64,20 +74,10 @@ _GRADE_SPEC = {
 }
 _LINE_Y_TOLERANCE = 7.0
 _BLOCK_GAP = 4.0
+_MATERIALS = ("بیسیک", "اکونومی", "آلومینیوم", "استیل")
+_DIACRITICS_RE = re.compile(r"[\u064b-\u0652]")
 
 # Product nouns. Connection words such as دوسر مهره are qualifiers, not heads.
-_PRIMARY_NOUNS = (
-    "آبگرمکن",
-    "پکیجی",
-    "پیسواری",
-    "تکپایه",
-    "رابط",
-    "تست",
-    "توالت",
-    "دوش",
-    "یکسرمهره",
-    "یکسر مهره",
-)
 _HEAD_ORDER = (
     "آبگرمکن",
     "پکیجی",
@@ -91,54 +91,25 @@ _HEAD_ORDER = (
     "دوسر",
 )
 
-_AnchorPred = Callable[[str], bool]
-_ANCHORS: dict[str, tuple[tuple[str, _AnchorPred], ...]] = {
-    "triple": (
-        ("steel_price", lambda text: text == "استیل"),
-        ("steel_code", lambda text: text == "کد"),
-        ("alu_price", lambda text: "آلومینیوم" in text),
-        ("alu_code", lambda text: text == "کد"),
-        ("eco_price", lambda text: "اکونومی" in text),
-        ("eco_code", lambda text: text == "کد"),
-        ("size", lambda text: text == "اندازه"),
-        ("description", lambda text: text == "شرح"),
-    ),
-    "steel": (
-        ("steel_price", lambda text: text == "استیل"),
-        ("steel_code", lambda text: text == "کد"),
-        ("size", lambda text: text == "اندازه"),
-        ("description", lambda text: text == "شرح"),
-    ),
-    "grade": (
-        ("grade_a_price", lambda text: text == "گرید"),
-        ("grade_a_code", lambda text: text == "کد"),
-        ("grade_b_price", lambda text: text == "گرید"),
-        ("grade_b_code", lambda text: text == "کد"),
-        ("description", lambda text: text == "شرح"),
-        ("color", lambda text: text == "رنگ"),
-    ),
-    "single": (
-        ("price", lambda text: text == "قیمت"),
-        ("code", lambda text: text == "کد"),
-        ("color", lambda text: text == "رنگ"),
-        ("description", lambda text: text == "شرح"),
-    ),
-}
+# «دوسر مهره پکیجی 3/4» and «پکیجی 3/4 دوسر مهره» are the same product.
+_LEADING_CONNECTION_RE = re.compile(
+    r"^دوسر مهره (آبگرمکن|پکیجی|پیسواری)((?: \d+/\d+)?)(?=\s|$)"
+)
+_SHARED_NOTE_RE = re.compile(r"^شلنگ های (?P<types>.+) هر دو سر نرک (?P<part>\S+)$")
 
-_VARIANTS: dict[str, tuple[tuple[str, str, str | None, str | None], ...]] = {
-    # price role, code role, material, grade — right-hand column first.
-    "triple": (
-        ("eco_price", "eco_code", "اکونومی", None),
-        ("alu_price", "alu_code", "آلومینیوم", None),
-        ("steel_price", "steel_code", "استیل", None),
-    ),
-    "steel": (("steel_price", "steel_code", "استیل", None),),
-    "grade": (
-        ("grade_b_price", "grade_b_code", None, "B"),
-        ("grade_a_price", "grade_a_code", None, "A"),
-    ),
-    "single": (("price", "code", None, None),),
-}
+
+class _Variant(NamedTuple):
+    """One price column, the code column beside it, and what it stands for."""
+
+    price_role: str
+    code_role: str
+    material: str | None
+    grade: str | None
+
+
+class _Header(NamedTuple):
+    anchors: list[tuple[str, float]]
+    variants: list[_Variant]
 
 
 def _yc(word: tuple) -> float:
@@ -151,17 +122,13 @@ def _xc(word: tuple) -> float:
 
 def _polish_fragment(text: str) -> str:
     cleaned = polish_persian(text)
-    cleaned = cleaned.replace("یکسرمهره", "یکسر مهره")
+    cleaned = re.sub(r"(یکسر|دوسر)(?=مهره|تبدیل)", r"\1 ", cleaned)
     cleaned = re.sub(r"(?<![\u0600-\u06FF])طال(?![\u0600-\u06FF])", "طلا", cleaned)
     cleaned = re.sub(r"\(\s+", "(", cleaned)
     cleaned = re.sub(r"\s+\)", ")", cleaned)
     cleaned = re.sub(r"\s*\*\s*", " * ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
-
-
-def _has_primary(text: str) -> bool:
-    return any(noun in text for noun in _PRIMARY_NOUNS)
 
 
 def _cluster_lines(words: list[tuple]) -> list[str]:
@@ -200,7 +167,8 @@ def _compose_description(lines: list[str]) -> str:
 
     best = min(range(len(body)), key=lambda index: (rank(body[index]), index))
     ordered = [body[best], *[line for index, line in enumerate(body) if index != best]]
-    return _polish_fragment(" ".join([*ordered, *parens]))
+    text = _polish_fragment(" ".join([*ordered, *parens]))
+    return _LEADING_CONNECTION_RE.sub(r"\1\2 دوسر مهره", text)
 
 
 def _length_text(words: list[tuple]) -> str | None:
@@ -315,16 +283,23 @@ def _codes(words: list[tuple]) -> list[str]:
 
 
 def _body_rows(page: pymupdf.Page) -> list[pymupdf.Rect]:
-    found: list[pymupdf.Rect] = []
-    for drawing in page.get_drawings():
-        rect = drawing.get("rect")
-        if rect is None:
-            continue
-        if not (16 <= rect.height <= 32):
-            continue
-        if rect.width < 300 or rect.x0 > 40 or rect.x1 > 520:
-            continue
-        found.append(rect)
+    """Drawn row boxes: flush with the table's left edge, short of its right one.
+
+    The merged black cell fills the remaining width on the right. Titles,
+    column headers and notes span the full table and are not rows.
+    """
+    boxes = [drawing["rect"] for drawing in page.get_drawings() if drawing.get("rect")]
+    if not boxes:
+        return []
+    # The full-width header gives the table bounds even on a larger sheet.
+    table = max(boxes, key=lambda rect: rect.width)
+    found = [
+        rect
+        for rect in boxes
+        if 9 <= rect.height <= 40
+        and abs(rect.x0 - table.x0) < 3
+        and 0.60 * table.width <= rect.width < 0.95 * table.width
+    ]
     found.sort(key=lambda rect: (rect.y0, rect.x0))
     rows: list[pymupdf.Rect] = []
     for rect in found:
@@ -347,21 +322,6 @@ def _blocks(rows: list[pymupdf.Rect]) -> list[list[pymupdf.Rect]]:
     return blocks
 
 
-def _layout_name(words: list[tuple]) -> str | None:
-    if any(parse_grouped_amount(word[4]) is not None for word in words):
-        return None
-    blob = " ".join(word[4] for word in words)
-    if "اکونومی" in blob and "استیل" in blob:
-        return "triple"
-    if "گرید" in blob and "رنگ" in blob and "شرح" in blob:
-        return "grade"
-    if "قیمت" in blob and "رنگ" in blob and "شرح" in blob:
-        return "single"
-    if "استیل" in blob and "اندازه" in blob and "شرح" in blob:
-        return "steel"
-    return None
-
-
 def _line_groups(words: list[tuple]) -> list[list[tuple]]:
     ordered = sorted(words, key=lambda word: (_yc(word), word[0]))
     lines: list[list[tuple]] = []
@@ -373,16 +333,92 @@ def _line_groups(words: list[tuple]) -> list[list[tuple]]:
     return lines
 
 
-def _anchors_for(layout: str, header_words: list[tuple]) -> list[tuple[str, float]] | None:
-    remaining = sorted(header_words, key=_xc)
+def _read_header(words: list[tuple]) -> _Header | None:
+    """Column roles from the printed labels, whatever their number or position.
+
+    Read right to left, every price column follows its own «کد» column.
+    """
+    if any(parse_grouped_amount(word[4]) is not None for word in words):
+        return None
+    letters = [word for word in words if word[4].strip() in _GRADE_SPEC]
     anchors: list[tuple[str, float]] = []
-    for role, predicate in _ANCHORS[layout]:
-        found = next((word for word in remaining if predicate(word[4])), None)
-        if found is None:
+    variants: list[_Variant] = []
+    code_role: str | None = None
+    for word in sorted(words, key=_xc, reverse=True):
+        label = _DIACRITICS_RE.sub("", polish_persian(word[4]))
+        if label == "کد":
+            if code_role is not None:
+                return None
+            code_role = f"code_{len(variants)}"
+            anchors.append((code_role, _xc(word)))
+            continue
+        plain_role = {"شرح": "description", "اندازه": "size", "رنگ": "color"}.get(label)
+        if plain_role is not None:
+            anchors.append((plain_role, _xc(word)))
+            continue
+        material = label if label in _MATERIALS else None
+        grade = None
+        if label == "گرید" and letters:
+            grade = min(letters, key=lambda other: abs(_xc(other) - _xc(word)))[4].strip()
+        if material is None and grade is None and label != "قیمت":
+            continue
+        if code_role is None:
             return None
-        remaining = [word for word in remaining if word is not found]
-        anchors.append((role, _xc(found)))
-    return anchors
+        price_role = f"price_{len(variants)}"
+        anchors.append((price_role, _xc(word)))
+        variants.append(_Variant(price_role, code_role, material, grade))
+        code_role = None
+    roles = [role for role, _ in anchors]
+    if (
+        not variants
+        or code_role is not None
+        or "description" not in roles
+        or len(set(roles)) != len(roles)
+        or not {"size", "color"} & set(roles)
+    ):
+        return None
+    return _Header(anchors, variants)
+
+
+def _printed_notes(words: list[tuple]) -> dict[str, str]:
+    """Construction notes printed on the page, keyed by tier or color label.
+
+    The text layer reverses the لا pair in قلاب and پلاتور.
+    """
+    notes: dict[str, str] = {}
+    shared: list[re.Match[str]] = []
+    for line in _line_groups(words):
+        ordered = sorted(line, key=lambda word: -_xc(word))
+        text = _polish_fragment(" ".join(word[4] for word in ordered))
+        text = _DIACRITICS_RE.sub("", text)
+        text = text.replace("قالب", "قلاب").replace("پالتور", "پلاتور")
+        if (match := _SHARED_NOTE_RE.match(text)) is not None:
+            shared.append(match)
+            continue
+        label, separator, body = text.partition(":")
+        if separator and " - " in body:
+            body = re.sub(r"\s*-\s+|\s+-\s*", " ", body)
+            notes.setdefault(label.strip(), _polish_fragment(body))
+    for match in shared:
+        # «شلنگ های دوش و رابط دوش پولیش هر دو سر نرک استیل» overrides the
+        # نرک part of the پولیش note for the product types it lists.
+        color = next(
+            (
+                label
+                for label in sorted(notes, key=len, reverse=True)
+                if match["types"].endswith(f" {label}")
+            ),
+            None,
+        )
+        if color is None:
+            continue
+        listed = match["types"].removesuffix(f" {color}")
+        fixed = re.sub(
+            r"نرک یکسر \S+ \+ یکسر \S+", f"نرک دو سر {match['part']}", notes[color]
+        )
+        for product in listed.split(" و "):
+            notes[f"{product.strip()} {color}"] = fixed
+    return notes
 
 
 def _bands(
@@ -425,11 +461,6 @@ def _row_index(rows: list[pymupdf.Rect], yc: float) -> int | None:
                 best = index
                 best_distance = distance
     return best
-
-
-def _page_is_one_inch(words: list[tuple]) -> bool:
-    title = " ".join(word[4] for word in words if _yc(word) < 145)
-    return "یک" in title and "اینچ" in title
 
 
 def _descriptive_parts(
@@ -477,7 +508,7 @@ def _legacy_product_name(
     return _polish_fragment(" ".join(parts))
 
 
-def _product_name(
+def _core_name(
     *,
     description: str,
     length: str | None,
@@ -486,6 +517,7 @@ def _product_name(
     grade: str | None,
     one_inch: bool,
 ) -> str:
+    """Every distinguishing attribute, before the construction note."""
     parts = [
         "شیلنگ",
         "کیان",
@@ -498,28 +530,31 @@ def _product_name(
     ]
     if material:
         parts.append(material)
-        spec = _MATERIAL_SPEC.get(material)
-        if spec:
-            parts.append(spec)
     if grade:
         parts.append(f"گرید {grade}")
-        spec = _GRADE_SPEC.get(grade)
-        if spec:
-            parts.append(spec)
     return _polish_fragment(" ".join(parts))
 
 
-def _texts_for_rows(
-    per_row: list[str],
-    words: list[tuple],
+def _construction_note(
+    notes: dict[str, str],
     *,
-    require_primary: bool,
-) -> list[str]:
-    complete = bool(per_row) and all(per_row)
-    if complete and (not require_primary or all(_has_primary(text) for text in per_row)):
-        return per_row
-    merged = _compose_description(_cluster_lines(words))
-    return [merged for _ in per_row]
+    description: str,
+    color: str | None,
+    material: str | None,
+    grade: str | None,
+) -> str | None:
+    if material:
+        return notes.get(material) or _MATERIAL_SPEC.get(material)
+    if grade:
+        return notes.get(f"گرید {grade}") or _GRADE_SPEC.get(grade)
+    if color:
+        return notes.get(f"{description} {color}") or notes.get(color)
+    return None
+
+
+@lru_cache(maxsize=4096)
+def _normalized(name: str) -> str:
+    return normalize_product_name(name)
 
 
 class KianProcessor(BaseSupplierProcessor):
@@ -527,12 +562,12 @@ class KianProcessor(BaseSupplierProcessor):
 
     supplier_key = SUPPLIER_KEY
     display_name = SUPPLIER_DISPLAY_NAME
+    codes_are_renumbered = True
 
     def detection_rules(self) -> DetectionRules:
         return DetectionRules(
             strong_markers=("گروه تولیدی صنعتی کیان",),
             weak_markers=("اکونومی", "پیسواری", "شلنگ های پکیج"),
-            supporting_markers=("مهرماه",),
             websites=(),
         )
 
@@ -557,6 +592,25 @@ class KianProcessor(BaseSupplierProcessor):
             return ()
         return (previous,)
 
+    def accepts_renamed_variant(
+        self, previous_normalized: str, item: SupplierPriceItem
+    ) -> bool:
+        """Same product when only the construction note was reworded.
+
+        Type, connection, size, color and tier must all be equal. A colored
+        product without a tier has no closing label to compare up to, so only
+        its exact name is accepted.
+        """
+        if previous_normalized in {
+            _normalized(item.supplier_name),
+            _normalized(str(item.raw_values.get("legacy_name") or "")),
+        }:
+            return True
+        core = _normalized(str(item.raw_values.get("core_name") or ""))
+        if not core or not (item.raw_values.get("material") or item.raw_values.get("grade")):
+            return False
+        return previous_normalized == core or previous_normalized.startswith(f"{core} ")
+
     def parse_pdf(self, path: str | Path) -> SupplierParseResult:
         source = Path(path)
         if not source.is_file():
@@ -577,11 +631,11 @@ class KianProcessor(BaseSupplierProcessor):
                     items.extend(page_items)
                     warnings.extend(page_warnings)
                     page_counts[page_number] = len(page_items)
-                    if page_number == 5 and not page_items:
+                    if not page_items:
                         text = page.get_text("text") or ""
                         if "تخفیف" in text or "بسته" in text:
                             warnings.append(
-                                "page 5: packaging quantities and discount notes "
+                                f"page {page_number}: packaging quantities and discount notes "
                                 "were not applied"
                             )
         except SupplierPdfError:
@@ -622,7 +676,6 @@ class KianProcessor(BaseSupplierProcessor):
                 "pricing_rule": "toman_times_10_to_rial",
                 "package_multiplier_applied": False,
                 "discount_applied": False,
-                "vat_note": "PDF does not state whether VAT is included",
             },
         )
 
@@ -630,31 +683,28 @@ class KianProcessor(BaseSupplierProcessor):
         self, page: pymupdf.Page, *, page_number: int
     ) -> tuple[list[SupplierPriceItem], list[str]]:
         words = page.get_text("words")
-        one_inch = _page_is_one_inch(words)
-        layout_lines = [
-            line for line in _line_groups(words) if _layout_name(line) is not None
+        headers = [
+            (_yc(line[0]), header)
+            for line in _line_groups(words)
+            if (header := _read_header(line)) is not None
         ]
+        first_header = min((y for y, _ in headers), default=0)
+        title = {word[4] for word in words if _yc(word) < first_header}
+        one_inch = {"یک", "اینچ"} <= title
+        notes = _printed_notes(words)
         items: list[SupplierPriceItem] = []
         warnings: list[str] = []
         for block in _blocks(_body_rows(page)):
             block_top = block[0].y0
             header = max(
-                (line for line in layout_lines if _yc(line[0]) < block_top - 2),
+                (entry for entry in headers if entry[0] < block_top - 2),
                 default=None,
-                key=lambda line: _yc(line[0]),
+                key=lambda entry: entry[0],
             )
             if header is None:
                 warnings.append(f"page {page_number}: priced block has no column header")
                 continue
-            layout = _layout_name(header)
-            if layout is None:
-                continue
-            anchors = _anchors_for(layout, header)
-            if anchors is None:
-                warnings.append(
-                    f"page {page_number}: could not read the {layout} column header"
-                )
-                continue
+            anchors, variants = header[1]
             bands = _bands(anchors, cell_right=block[0].x1)
             block_bottom = block[-1].y1
             in_block = [
@@ -674,36 +724,37 @@ class KianProcessor(BaseSupplierProcessor):
                     continue
                 by_row[index].setdefault(role, []).append(word)
 
-            per_row_desc = [
-                _compose_description(_cluster_lines(row.get("description", [])))
-                for row in by_row
-            ]
-            descriptions = _texts_for_rows(
-                per_row_desc,
-                [word for word in in_block if _role_at(bands, word) == "description"],
-                require_primary=True,
+            # The rightmost column is one merged cell for the whole block. The
+            # other text column, if any, has its own value on every row.
+            merged_role = bands[-1][0]
+            merged = _compose_description(
+                _cluster_lines(
+                    [word for word in in_block if _role_at(bands, word) == merged_role]
+                )
             )
-            per_row_color = [
-                _compose_description(_cluster_lines(row.get("color", [])))
-                for row in by_row
-            ]
-            colors = _texts_for_rows(
-                per_row_color,
-                [word for word in in_block if _role_at(bands, word) == "color"],
-                require_primary=False,
-            )
+
+            def texts(role: str) -> list[str]:
+                if role == merged_role:
+                    return [merged for _ in by_row]
+                return [
+                    _compose_description(_cluster_lines(row.get(role, [])))
+                    for row in by_row
+                ]
+
+            descriptions = texts("description")
+            colors = texts("color")
 
             for index, row in enumerate(by_row):
                 length = _length_text(row.get("size", []))
                 description = descriptions[index]
                 color = colors[index] or None
                 if not description:
-                    if any(row.get(role) for role, _, _, _ in _VARIANTS[layout]):
+                    if any(row.get(role) for role, _, _, _ in variants):
                         warnings.append(
                             f"page {page_number}: row without a product description"
                         )
                     continue
-                for price_role, code_role, material, grade in _VARIANTS[layout]:
+                for price_role, code_role, material, grade in variants:
                     cell = _read_price_cell(row.get(price_role, []))
                     codes = _codes(row.get(code_role, []))
                     if cell.kind in {"absent", "dashed"}:
@@ -726,12 +777,20 @@ class KianProcessor(BaseSupplierProcessor):
                         "grade": grade,
                         "one_inch": one_inch,
                     }
+                    core_name = _core_name(**name_fields)
+                    note = _construction_note(
+                        notes,
+                        description=description,
+                        color=color,
+                        material=material,
+                        grade=grade,
+                    )
                     blockers = [cell.blocker] if cell.blocker else []
                     items.append(
                         SupplierPriceItem(
                             supplier_id=self.supplier_key,
                             supplier_code=codes[0],
-                            supplier_name=_product_name(**name_fields),
+                            supplier_name=_polish_fragment(f"{core_name} {note or ''}"),
                             price=cell.amount,
                             raw_values={
                                 "currency": PIONEERS_SALE_CURRENCY,
@@ -739,12 +798,12 @@ class KianProcessor(BaseSupplierProcessor):
                                 "original_price": format(cell.amount, "f"),
                                 "original_price_text": cell.text,
                                 "price_basis": PRICE_BASIS_PRINTED,
-                                "tax": "not_stated",
                                 "page": page_number,
                                 "material": material,
                                 "grade": grade,
                                 "color": color,
                                 "length": length,
+                                "core_name": core_name,
                                 "legacy_name": _legacy_product_name(**name_fields),
                                 "review_warnings": [],
                                 "pricing_blockers": blockers,

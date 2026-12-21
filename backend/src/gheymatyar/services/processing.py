@@ -33,7 +33,6 @@ from gheymatyar.services.matching import (
     item_decision_identities,
     link_renamed_decisions,
     match_supplier_items,
-    prior_decision_names,
     search_pioneers_products,
 )
 from gheymatyar.services.mapping_uniqueness import (
@@ -49,7 +48,7 @@ from gheymatyar.services.mapping_uniqueness import (
     session_holders,
 )
 from gheymatyar.services.name_normalization import normalize_product_name
-from gheymatyar.services.product_identity import supplier_product_identity
+from gheymatyar.services.product_identity import split_identity, supplier_product_identity
 from gheymatyar.services.pioneers_excel_writer import (
     ExcelUpdateResult,
     update_final_sale_prices,
@@ -276,23 +275,6 @@ def _candidate_identity(processor, candidate: UpdateCandidate) -> str:
         supplier_code=candidate.supplier_code,
         unit=candidate.source_unit,
     )
-
-
-def _decision_names(processor, session: ProcessingSession, candidate: UpdateCandidate) -> list[str]:
-    """Current normalized name plus prior names of this same code and unit."""
-    names = [processor.normalize_supplier_name(candidate.supplier_name)]
-    for item in session.supplier_items:
-        if item.supplier_name != candidate.supplier_name:
-            continue
-        if (item.supplier_code or None) != (candidate.supplier_code or None):
-            continue
-        if (item.unit or None) != (candidate.source_unit or None):
-            continue
-        for name in prior_decision_names(processor, item):
-            if name and name not in names:
-                names.append(name)
-        break
-    return names
 
 
 def _candidate_decision_identities(
@@ -962,13 +944,25 @@ class ProcessingService:
             processor, supplier_row = self._require_supplier(session, db_session)
             identity = _candidate_identity(processor, candidate)
             decisions = ProductDecisionRepository(db_session)
-            for name in _decision_names(processor, session, candidate):
+            for key in _candidate_decision_identities(processor, session, candidate):
+                parts = split_identity(key)
+                if parts is None:
+                    continue
+                name, code, unit = parts
+                raw_name = candidate.supplier_name
+                if processor.codes_are_renumbered:
+                    # Restore the original row without overwriting its printed
+                    # name or creating active rows for every possible alias.
+                    existing = decisions.get(supplier_row.id, key)
+                    if existing is None:
+                        continue
+                    raw_name = existing.supplier_name_raw
                 decisions.restore(
                     supplier_id=supplier_row.id,
-                    supplier_name_raw=candidate.supplier_name,
+                    supplier_name_raw=raw_name,
                     supplier_name_normalized=name,
-                    supplier_code=candidate.supplier_code,
-                    unit=candidate.source_unit,
+                    supplier_code=code or None,
+                    unit=unit or None,
                 )
             commit_or_raise(db_session)
             ignored = ProductDecisionRepository(db_session).ignored_identity_keys(

@@ -39,6 +39,10 @@ class BaseSupplierProcessor(ABC):
     display_name: str
     #: ``pdf`` for an uploaded price list, ``website`` for a fetched page.
     source_kind: str = "pdf"
+    #: True when printed codes are list positions that move between editions.
+    #: Saved decisions then follow a name accepted by
+    #: :meth:`accepts_renamed_variant` to its new code.
+    codes_are_renumbered: bool = False
 
     @abstractmethod
     def parse_pdf(self, path: str | Path) -> SupplierParseResult:

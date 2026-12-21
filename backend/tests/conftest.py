@@ -34,6 +34,7 @@ PARS_PLAST_PDF = FIXTURES / "suppliers" / "pars_plast_1405_07_11.pdf"
 KAVEH_PDF = FIXTURES / "suppliers" / "kaveh_gostar_1405_06.pdf"
 PG234_PDF = FIXTURES / "suppliers" / "pg234_1405_07_22.pdf"
 KIAN_PDF = FIXTURES / "suppliers" / "kian_hose_mehr_1405.pdf"
+KIAN_AZAR_PDF = FIXTURES / "suppliers" / "kian_hose_azar_1405.pdf"
 # Saved parsplast.co price-list page (fetched 5 Aban 1405 / 2026-10-27).
 PARS_PLAST_HTML = FIXTURES / "suppliers" / "parsplast_website_1405_08_05.html"
 KAVEH_TEXT_PDF = FIXTURES / "suppliers" / "kaveh_gostar_threaded_1405_06.pdf"
@@ -148,6 +149,13 @@ def pg234_pdf() -> Path:
 @pytest.fixture(scope="module")
 def kian_pdf() -> Path:
     return _require_pdf(KIAN_PDF)
+
+
+@pytest.fixture
+def kian_azar_pdf() -> Path:
+    if not KIAN_AZAR_PDF.is_file():
+        pytest.skip(f"missing fixture: {KIAN_AZAR_PDF}")
+    return KIAN_AZAR_PDF
 
 
 @pytest.fixture

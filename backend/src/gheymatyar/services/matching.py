@@ -241,6 +241,9 @@ def _saved_identity(mapping: SavedNameMapping) -> str | None:
 #: ``raw_values`` key holding earlier normalized names of the same code and
 #: unit, found by :func:`link_renamed_decisions`.
 RENAMED_FROM_KEY = "renamed_from"
+#: ``raw_values`` key holding saved identity keys of the same product under
+#: the code an earlier edition printed. See :func:`_link_renumbered_decisions`.
+RENUMBERED_FROM_KEY = "renumbered_from"
 
 
 def prior_decision_names(
@@ -311,13 +314,56 @@ def link_renamed_decisions(
                 raw.pop(RENAMED_FROM_KEY, None)
             item = item.model_copy(update={"raw_values": raw})
         linked_items.append(item)
+    if processor.codes_are_renumbered:
+        return _link_renumbered_decisions(linked_items, processor, known)
+    return linked_items
+
+
+def _link_renumbered_decisions(
+    items: Sequence[SupplierPriceItem],
+    processor: BaseSupplierProcessor,
+    known: set[str],
+) -> list[SupplierPriceItem]:
+    """Attach decisions saved for the same product under an earlier code.
+
+    Only the name links them; the old code may now belong to another product.
+    A decision under the current code wins. Nothing is linked when two rows of
+    this upload accept the saved name, or when the saved names of a product
+    carry more than one earlier code.
+    """
+    saved = [(key, parts) for key in sorted(known) if (parts := split_identity(key))]
+    links: dict[int, list[tuple[str, str]]] = {}
+    holders: dict[str, int] = {}
+    for index, item in enumerate(items):
+        unit = normalize_product_name(item.unit) if item.unit else ""
+        for key, (name, code, saved_unit) in saved:
+            if saved_unit == unit and processor.accepts_renamed_variant(name, item):
+                links.setdefault(index, []).append((key, code))
+                holders[key] = holders.get(key, 0) + 1
+
+    linked_items: list[SupplierPriceItem] = []
+    for index, item in enumerate(items):
+        raw = {k: v for k, v in item.raw_values.items() if k != RENUMBERED_FROM_KEY}
+        item = item.model_copy(update={"raw_values": raw})
+        own = set(item_decision_identities(processor, item))
+        found = links.get(index, [])
+        if (
+            found
+            and not own & known
+            and len({code for _key, code in found}) == 1
+            and all(holders[key] == 1 for key, _code in found)
+        ):
+            raw[RENUMBERED_FROM_KEY] = [key for key, _code in found]
+            item = item.model_copy(update={"raw_values": raw})
+        linked_items.append(item)
     return linked_items
 
 
 def item_decision_identities(
     processor: BaseSupplierProcessor, item: SupplierPriceItem
 ) -> list[str]:
-    """Current identity, then prior name identities for the same code and unit.
+    """Current identity, then prior name identities for the same code and unit,
+    then identities linked from an earlier code of the same product.
 
     A prior name is never matched by supplier code alone.
     """
@@ -335,6 +381,9 @@ def item_decision_identities(
             supplier_code=item.supplier_code,
             unit=item.unit,
         )
+        if ident not in identities:
+            identities.append(ident)
+    for ident in item.raw_values.get(RENUMBERED_FROM_KEY) or ():
         if ident not in identities:
             identities.append(ident)
     return identities

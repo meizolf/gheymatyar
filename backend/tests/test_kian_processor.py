@@ -747,3 +747,121 @@ def test_kian_prior_name_keeps_mapping_and_ignore(
     assert fresh["101"]["pioneers_code"] != decoy_product.code
     assert fresh["127"]["status"] != "IGNORED"
     assert fresh["127"]["match_type"] != "SAVED_MAPPING"
+
+
+# Azar 1405: code, page, printed Toman, full name. Copied from the printed list.
+_PVC = "تیوپ PVC روکش آلومینیوم پرس استیل"
+_AZAR_EXAMPLES = (
+    ("101", 1, "232600", f"شیلنگ کیان پکیجی 1/2 30 سانت بیسیک {_PVC} قطعات استیل بدون لیبل ضمانت بسته بندی در کیسه"),
+    ("126", 1, "280300", f"شیلنگ کیان پکیجی 1/2 30 سانت اکونومی {_PVC} قطعات برنجی بدون لیبل ضمانت بسته بندی در کیسه"),
+    ("160", 1, "564300", "شیلنگ کیان پکیجی 3/4 70 سانت آلومینیوم تیوپ SBR روکش آلومینیوم پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کارتن"),
+    ("186", 1, "511200", "شیلنگ کیان پکیجی 3/4 دوسر مهره 30 سانت استیل تیوپ SBR روکش استیل پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کارتن"),
+    ("200", 1, "755400", "شیلنگ کیان آبگرمکن 1/2 دوسر مهره (یکسرخم) 70 سانت استیل تیوپ SBR روکش استیل پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کارتن"),
+    ("206", 2, "181700", "شیلنگ کیان تست آچاری حصیری دوسر مهره 60 سانت بیسیک تیوپ PVC مشکی روکش آلومینیوم پرس استیل قطعات استیل بدون لیبل ضمانت بسته بندی در کیسه"),
+    ("232", 2, "362400", "شیلنگ کیان تکپایه تنسو 3/8 (160) 50 سانت اکونومی تیوپ PVC مشکی روکش آلومینیوم پرس استیل قطعات برنجی بدون لیبل ضمانت بسته بندی در کیسه"),
+    ("245", 2, "384800", "شیلنگ کیان تکپایه 1/2 * M10 (جفت) 40 سانت آلومینیوم تیوپ PVC سفید روکش آلومینیوم پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کارتن"),
+    ("306", 3, "1734700", "شیلنگ کیان یک اینچ یکسر مهره (سرخم) * یکسر تبدیل 50 سانت آلومینیوم تیوپ SBR روکش آلومینیوم پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کیسه"),
+    ("340", 3, "2508900", "شیلنگ کیان یک اینچ دوسر مهره (یکسرخم) 90 سانت استیل تیوپ SBR روکش استیل پرس استیل قطعات برنجی با لیبل ضمانت بسته بندی در کیسه"),
+    ("402", 4, "380800", "شیلنگ کیان دوش پولیش ABS مهره استیل یکسر بوش کوتاه قطعات ABS قلاب ساده (فله ای داخل سلفون)"),
+    ("403", 4, "515200", "شیلنگ کیان توالت پولیش مهره استیل دوسر بوش کوتاه کونیک زینک پلاتور ABS نرک یکسر ABS + یکسر استیل قلاب ساده (فله ای داخل سلفون)"),
+    ("405", 4, "253400", "شیلنگ کیان رابط دوش پولیش مهره استیل دوسر بوش کوتاه کونیک زینک پلاتور ABS نرک دو سر استیل قلاب ساده (فله ای داخل سلفون)"),
+    ("406", 4, "998900", "شیلنگ کیان توالت کروم مهره استیل دوسر بوش بلند قطعات برنجی دسته آسان شور قلاب گرد (جعبه ای)"),
+)
+
+
+def test_kian_azar_list_is_complete(kian_azar_pdf: Path, tmp_path: Path) -> None:
+    renamed = tmp_path / "price-list.pdf"
+    shutil.copy(kian_azar_pdf, renamed)
+    registry = get_default_registry()
+    detected = registry.detect(renamed)
+    assert detected.detected_supplier_id == "kian"
+    assert detected.confidence is Confidence.HIGH
+    registry.validate_pdf_for_supplier(renamed, "kian")
+
+    processor = KianProcessor()
+    result = processor.parse_pdf(renamed)
+    assert result.source_metadata["items_per_page"] == {"1": 100, "2": 80, "3": 40, "4": 8}
+    assert result.warnings == []
+    rows = _by_code(result)
+    expected_codes = {*range(101, 201), *range(201, 281), *range(301, 341), *range(401, 409)}
+    assert {int(code) for code in rows} == expected_codes
+    assert len(result.items) == len(expected_codes) == 228
+    names = {processor.normalize_supplier_name(item.supplier_name) for item in result.items}
+    assert len(names) == 228
+    assert all(item.raw_values["pricing_blockers"] == [] for item in result.items)
+    for code, page, toman, name in _AZAR_EXAMPLES:
+        assert rows[code].raw_values["page"] == page
+        assert rows[code].supplier_name == name
+        assert rows[code].price == Decimal(toman)
+        assert processor.calculate_final_sale_price(rows[code]) == Decimal(toman) * 10
+
+
+def test_kian_reads_a_moved_and_resized_table(kian_azar_pdf: Path, tmp_path: Path) -> None:
+    import pymupdf
+
+    moved = tmp_path / "moved.pdf"
+    with pymupdf.open(kian_azar_pdf) as source, pymupdf.open() as doc:
+        for page in source:
+            target = doc.new_page(width=1100, height=1100)
+            target.show_pdf_page(pymupdf.Rect(210, 160, 210 + 673, 160 + 871), source, page.number)
+        doc.save(moved)
+
+    def rows(path: Path) -> list[tuple]:
+        items = KianProcessor().parse_pdf(path).items
+        return [(item.supplier_code, item.supplier_name, item.price) for item in items]
+
+    assert rows(moved) == rows(kian_azar_pdf)
+
+
+def test_kian_decisions_follow_the_product_to_its_new_code(
+    client, kian_pdf: Path, kian_azar_pdf: Path, pioneers_azin_excel: Path
+) -> None:
+    """Mehr 101 (economy) is Azar 126; Azar 101 is a new basic product."""
+    mehr = _upload_kian(client, pioneers_azin_excel, kian_pdf)
+    matched = client.post(f"/api/sessions/{mehr}/match", json={}).json()["candidates"]
+    old = {row["supplier_code"]: row for row in matched}
+    target = client.app.state.processing.get_session(mehr).products[0]
+    mapped = client.post(
+        f"/api/sessions/{mehr}/candidates/{old['101']['candidate_id']}/confirm-mapping",
+        json={"pioneers_row_number": target.row_number, "save": True},
+    )
+    assert mapped.status_code == 200, mapped.text
+    ignored = client.post(
+        f"/api/sessions/{mehr}/candidates/{old['153']['candidate_id']}/ignore"
+    )
+    assert ignored.status_code == 200, ignored.text
+
+    _restart(client)
+    azar = _upload_kian(client, pioneers_azin_excel, kian_azar_pdf)
+    matched = client.post(f"/api/sessions/{azar}/match", json={}).json()["candidates"]
+    new = {row["supplier_code"]: row for row in matched}
+    # The products keep their decisions under the new codes.
+    assert new["126"]["match_type"] == "SAVED_MAPPING"
+    assert new["126"]["pioneers_code"] == target.code
+    assert new["126"]["new_price"] == "2803000"
+    assert new["176"]["status"] == "IGNORED"
+    # The products that took over the old codes inherit nothing.
+    assert new["101"]["match_type"] != "SAVED_MAPPING"
+    assert new["153"]["status"] != "IGNORED"
+    assert sum(row["match_type"] == "SAVED_MAPPING" for row in matched) == 1
+    assert sum(row["status"] == "IGNORED" for row in matched) == 1
+
+    restored = client.post(
+        f"/api/sessions/{azar}/candidates/{new['176']['candidate_id']}/restore"
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["status"] != "IGNORED"
+
+    with client.app.state.database.session() as db:
+        supplier = next(s for s in SupplierRepository(db).list_all() if s.parser_type == "kian")
+        [decision] = ProductDecisionRepository(db).list_for_supplier(supplier.id)
+        assert decision.supplier_code == "153"
+        assert decision.supplier_name_raw == old["153"]["supplier_name"]
+
+    # Both lists still work from the same saved rows.
+    _restart(client)
+    again = _upload_kian(client, pioneers_azin_excel, kian_pdf)
+    matched = client.post(f"/api/sessions/{again}/match", json={}).json()["candidates"]
+    back = {row["supplier_code"]: row for row in matched}
+    assert back["101"]["match_type"] == "SAVED_MAPPING"
+    assert back["153"]["status"] != "IGNORED"
