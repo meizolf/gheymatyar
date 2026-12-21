@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pymupdf
 import pytest
 
 from gheymatyar.domain.enums import ReviewDecision
@@ -20,12 +21,13 @@ from gheymatyar.services.price_validation import (
     approval_state,
     is_exportable,
 )
+from gheymatyar.suppliers import perfect_layout
 from gheymatyar.suppliers.detection import Confidence
 from gheymatyar.suppliers.errors import SupplierPdfError
 from gheymatyar.suppliers.perfect import PerfectProcessor, finishes, is_finish
 from gheymatyar.suppliers.registry import get_default_registry
 
-from .conftest import MAHAK_PDF, PERFECT_PDF, SITCO_PDF, TOP_PDF
+from .conftest import MAHAK_PDF, PERFECT_MEHR_PDF, PERFECT_PDF, SITCO_PDF, TOP_PDF
 
 PF = "شیرآلات پرفکت "
 
@@ -134,14 +136,71 @@ def test_finish_headings() -> None:
     assert not is_finish("روشویی بلند") and not is_finish("قیمت")
 
 
+# --- the Mehr 1405 list: other columns, removed sections, new prices ---------
+
+
+@pytest.fixture(scope="module")
+def mehr():
+    return PerfectProcessor().parse_pdf(PERFECT_MEHR_PDF)
+
+
+def test_mehr_prices_belong_to_their_own_row_and_column(mehr) -> None:
+    prices = {i.supplier_name.removeprefix(PF): int(i.price) // 1_000_000 for i in mehr.items}
+    expected = {
+        "ظرفشویی ناتل کروم": 191,
+        # Elite lost two columns that Rivano below it has: neither lends the other its name.
+        "ظرفشویی الیت کروم": 212, "ظرفشویی الیت مشکی": 245,
+        "ظرفشویی ریوانو کروم": 133, "ظرفشویی ریوانو شیری": 154,
+        "ظرفشویی ریوانو نسکافه ای": 159, "ظرفشویی ریوانو گرافیت": 163,
+        "روشویی بلند انرژیک کروم": 206,  # typed at a slight tilt; was read as 6,000,000
+        "روشویی بلند انرژیک مشکی": 238,
+        "ظرفشویی شاوری ناتل/ویکو تیتانیوم": 295,  # one price in three fonts
+        "ظرفشویی دومنظوره GLORIA - گلوریا تیتانیوم": 394,
+        "یونیورست مدل پرنس مشکی": 219,  # not under the «نکسو» title above it
+        "ملزومات دوش ویکو توکار تیپ 4 سقفی تیتانیوم": 411,  # a new column
+        "کلاسیک دوش اریکا کروم": 139, "کلاسیک ظرفشویی یورو استیل طلا/سفید": 159,
+    }
+    assert {name: prices.get(name) for name in expected} == expected
+    assert "ظرفشویی الیت گرافیت" not in prices  # removed column
+    assert "روشویی بلند آرچر کروم" not in prices  # emptied cell
+
+
+def test_mehr_count_and_product_identities(mehr, parsed) -> None:
+    key = PerfectProcessor().normalize_supplier_name
+    names = {key(i.supplier_name) for i in mehr.items}
+    assert len(mehr.items) == len(names) == 626
+    assert mehr.source_metadata["skipped"] == 22  # malformed prices and misprinted sets
+    # Saved mappings are keyed by name: products in both lists keep theirs.
+    assert len(names & {key(i.supplier_name) for i in parsed.items}) == 559
+    assert min(i.price for i in mehr.items) == Decimal(25_300_000)
+
+
+def test_no_price_is_cut_short_or_borrows_the_heading_of_another_table() -> None:
+    page = pymupdf.open().new_page()
+    for x0, y0, x1, y1, text, at in [
+        (50, 50, 250, 80, "Upper", 60), (50, 80, 150, 110, "A", 95), (150, 80, 250, 110, "B", 195),
+        (50, 110, 150, 140, "1,000,000", 75), (150, 110, 250, 140, "2,000,000", 175),
+        (50, 150, 250, 180, "Lower", 60), (50, 180, 150, 210, "A", 95), (150, 180, 250, 210, "", 0),
+        (50, 210, 150, 240, "3,000,000", 75), (150, 210, 250, 240, "4,000,000", 175),
+    ]:
+        page.draw_rect(pymupdf.Rect(x0, y0, x1, y1))
+        page.insert_text((at, y1 - 10), text)
+    page.insert_text((52, 230), "20")  # a stray piece of the number in the same cell
+    cells = {c.cell.text: c for c in perfect_layout.contexts(page)}
+    assert cells["2,000,000"].heading == "B"
+    assert cells["4,000,000"].heading is None  # its own heading is blank
+    assert cells["3,000,000"].cell.kind == "malformed"
+
+
 # --- detection and confirmation ---------------------------------------------
 
 
-def test_layout_detection_needs_confirmation() -> None:
+@pytest.mark.parametrize("pdf", [PERFECT_PDF, PERFECT_MEHR_PDF])
+def test_layout_detection_needs_confirmation(pdf) -> None:
     registry = get_default_registry()
-    detection = registry.detect(PERFECT_PDF)
+    detection = registry.detect(pdf)
     assert (detection.detected_supplier_id, detection.confidence) == ("perfect_faucets", Confidence.LOW)
-    registry.validate_pdf_for_supplier(PERFECT_PDF, "perfect_faucets")
+    registry.validate_pdf_for_supplier(pdf, "perfect_faucets")
 
 
 @pytest.mark.parametrize("other_pdf", [TOP_PDF, SITCO_PDF, MAHAK_PDF])

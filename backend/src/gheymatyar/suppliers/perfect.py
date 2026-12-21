@@ -184,12 +184,14 @@ class PerfectProcessor(BaseSupplierProcessor):
 
     def detection_rules(self) -> DetectionRules:
         # The brand is only in the vector logo. These strings are the raw text
-        # layer (presentation forms): «۱۲ سال ضمانت تعویض کالا», «جمع ست»,
-        # and the finishes «نسکافه ای» and «گرافیت».
+        # layer (presentation forms) and were chosen from what every edition
+        # prints whatever its month or tables: «سال ضمانت» (the rest of that
+        # line changes), «لیست مصرف کننده», the made-to-order finishes
+        # «نسکافه ای» and «گرافیت», and any one of the brand's own models
+        # «ویکو», «الیت», «فونیکس».
+        shared = ("ﺳﺎل ﺿﻤﺎﻧﺖ", "ﻟﯿﺴﺖ ﻣﺼﺮف ﮐﻨﻨﺪه", "ﻧﺴﮑﺎﻓﻪ ای", "ﮔﺮاﻓﯿﺖ")
         return DetectionRules(
-            layout_marker_sets=(
-                ("ﺳﺎل ﺿﻤﺎﻧﺖ ﺗﻌﻮﯾﺾ ﮐﺎﻻ", "ﺟﻤﻊ ﺳﺖ", "ﻧﺴﮑﺎﻓﻪ ای", "ﮔﺮاﻓﯿﺖ"),
-            ),
+            layout_marker_sets=tuple((*shared, model) for model in ("وﯾﮑﻮ", "اﻟﯿﺖ", "ﻓﻮﻧﯿﮑﺲ")),
         )
 
     def normalize_supplier_name(self, name: str) -> str:

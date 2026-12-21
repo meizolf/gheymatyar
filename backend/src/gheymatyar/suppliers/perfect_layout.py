@@ -30,6 +30,7 @@ GLYPHS = str.maketrans({
 })
 PRICE = re.compile(r"^\d{1,3}(?:,\d{3})+$")
 DASH = re.compile(r"^-{3,}$")
+DIGITS = re.compile(r"^[\d, ]+$")  # any part of a number
 MALFORMED = re.compile(r"^\d[\d,]{4,}$")  # digit groups that are not a well-formed price
 GROUP = "گروه "
 #: Column headings that never describe the product.
@@ -79,11 +80,15 @@ def _chars(page: pymupdf.Page) -> list[tuple]:
     out = []
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
+            dx, dy = line["dir"]
+            tilt = dy if abs(dy) < 0.2 else 0.0  # some prices are typed a few degrees off
             for span in line["spans"]:
                 for c in span["chars"]:
                     text = unicodedata.normalize("NFKC", c["c"]).translate(GLYPHS)
                     x0, y0, x1, y1 = c["bbox"]
-                    out.append((text, x0, x1, (y0 + y1) / 2, span["size"]))
+                    ox, oy = c["origin"]
+                    baseline = oy * dx - ox * dy if tilt else oy
+                    out.append((text, x0, x1, (y0 + y1) / 2, span["size"], baseline, tilt))
     return out
 
 
@@ -145,17 +150,20 @@ def visual_to_logical(glyphs: list[tuple]) -> str:
 def runs(page: pymupdf.Page) -> list[Run]:
     """Text runs: glyphs on one line, cut where the gap exceeds the font size.
 
-    Two numbers are also cut apart at a smaller gap, since adjacent price
-    cells can sit closer than a font size.
+    Lines are told apart by baseline: one price can mix fonts whose glyph
+    boxes sit at different heights, but its glyphs share a baseline (measured
+    along the text direction). Two numbers are also cut apart at a smaller
+    gap, since adjacent price cells can sit closer than a font size.
     """
     lines: list[dict] = []
-    for c in sorted(_chars(page), key=lambda c: c[3]):
+    for c in sorted(_chars(page), key=lambda c: c[5]):
         for line in lines:
-            if abs(line["y"] - c[3]) < 2.5 and abs(line["size"] - c[4]) < 1.5:
+            if (abs(line["y"] - c[5]) < 2.5 and abs(line["size"] - c[4]) < 1.5
+                    and abs(line["tilt"] - c[6]) < 0.005):
                 line["chars"].append(c)
                 break
         else:
-            lines.append({"y": c[3], "size": c[4], "chars": [c]})
+            lines.append({"y": c[5], "size": c[4], "tilt": c[6], "chars": [c]})
     pieces = []
     for line in lines:
         chars = _place_zero_width(sorted((c for c in line["chars"] if c[0].strip()), key=lambda c: c[1]))
@@ -268,10 +276,22 @@ def _bands_above(cell: Run, page_runs: list[Run]) -> list[list[Run]]:
     return bands
 
 
+def _touches(upper: Run, lower: Run) -> bool:
+    """Whether ``upper``'s cell sits directly on ``lower``'s, as within one table."""
+    return None in (upper.box[3], lower.box[1]) or abs(upper.box[3] - lower.box[1]) < 3
+
+
+def _same_column(a: Run, b: Run) -> bool:
+    return None not in (a.box[0], a.box[2], b.box[0], b.box[2]) and (
+        abs(a.box[0] - b.box[0]) < 3 and abs(a.box[2] - b.box[2]) < 3)
+
+
 def _chain(cell: Run, page_runs: list[Run]) -> list[Run]:
     """The cell's column heading, then the title over its table if there is one.
 
-    Empty when no single heading stands over the cell.
+    Empty when no single heading stands over the cell. The search never leaves
+    the table: text above it belongs to another product, whatever columns the
+    two tables have.
     """
     width = cell.x1 - cell.x0
     a, b = cell.x0 - 0.3 * width, cell.x1 + 0.3 * width
@@ -285,8 +305,11 @@ def _chain(cell: Run, page_runs: list[Run]) -> list[Run]:
                 break  # the table above
             continue  # prices of this column in earlier rows
         texts = [r for r in band if not r.is_cell]
-        own = sorted((r for r in texts if _overlap(r, a, b) > 0.3 * width), key=lambda r: -_overlap(r, a, b))
+        own = sorted((r for r in texts if _overlap(r, a, b) > 0.3 * width or _same_column(r, cell)),
+                     key=lambda r: -_overlap(r, a, b))
         if own:
+            if chain and not _touches(own[0], chain[-1]):
+                break  # the table above
             if own[0].text in NOT_HEADINGS:
                 if not chain:
                     return []
@@ -300,16 +323,20 @@ def _chain(cell: Run, page_runs: list[Run]) -> list[Run]:
                          max(r.box[2] if r.box[2] is not None else r.x1 for r in celled))
             continue
         if not chain or table is None:
+            if any(None not in r.box and r.box[0] <= cell.x0 and cell.x1 <= r.box[2] for r in texts):
+                return []  # a title bar reached with no column heading under it
             continue
         # A title sits in a drawn cell spanning this column, or in a bar over
         # the whole table whose cell a «NEW» badge cuts short.
         boxed = [r for r in texts if None not in r.box and r.box[0] - 1 <= cell.cx <= r.box[2] + 1]
         if len(boxed) == 1:
-            chain.append(boxed[0])
+            if _touches(boxed[0], chain[-1]):
+                chain.append(boxed[0])
             break
         inside = [r for r in texts if table[0] - 2 <= r.cx <= table[1] + 2 and r.box[0] is not None]
         if not boxed and len(inside) == 1 and inside[0].box[2] is not None and inside[0].box[2] >= table[1] - 2:
-            chain.append(inside[0])
+            if _touches(inside[0], chain[-1]):
+                chain.append(inside[0])
             break
     return chain
 
@@ -320,6 +347,11 @@ def contexts(page: pymupdf.Page) -> list[Context]:
     for r in page_runs:
         r.box = geometry.cell(r.cx, r.y)
         r.span = geometry.span(r.cx, r.y)
+    for r in page_runs:
+        # Digits left beside a price in its own cell: the price may be cut short.
+        if r.kind == "price" and None not in r.box and any(
+                o is not r and o.box == r.box and DIGITS.match(o.text) for o in page_runs):
+            r.kind = "malformed"
     texts = [r for r in page_runs if not r.is_cell]
     cells = [r for r in page_runs if r.is_cell]
     groups = sorted((r for r in texts if r.text.startswith(GROUP)), key=lambda r: r.y)
